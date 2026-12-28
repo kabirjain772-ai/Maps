@@ -1,4 +1,4 @@
-# Route planner (C backend)
+# RouteMate by Kabir Jain
 
 Backend: `server.c` (Windows, Winsock + WinHTTP). Frontend: `index.html` (HTML and JavaScript).
 

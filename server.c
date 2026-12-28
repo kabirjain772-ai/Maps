@@ -1,7 +1,20 @@
 #define _CRT_SECURE_NO_WARNINGS
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
 #include <winhttp.h>
+#else
+#include <arpa/inet.h>
+#include <curl/curl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+typedef int SOCKET;
+#define INVALID_SOCKET (-1)
+#define closesocket close
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +38,7 @@ static void fail(SOCKET s, const char *msg) {
     char b[200]; sprintf(b, "{\"error\":\"%s\"}", msg); json(s, b);
 }
 
+#ifdef _WIN32
 /* HTTPS GET; returns a malloc'd body, or NULL on failure */
 static char *fetch(const char *host, const char *path, int *len) {
     wchar_t whost[200], wpath[2000];
@@ -52,6 +66,34 @@ static char *fetch(const char *host, const char *path, int *len) {
     *len = total;
     return buf;
 }
+#else
+typedef struct { char *p; int n; } Buf;
+static size_t collect(char *data, size_t size, size_t count, void *arg) {
+    Buf *b = arg; size_t k = size * count;
+    char *bigger = realloc(b->p, b->n + k + 1);
+    if (!bigger) return 0;
+    b->p = bigger; memcpy(b->p + b->n, data, k); b->n += (int)k;
+    return k;
+}
+static char *fetch(const char *host, const char *path, int *len) {
+    char url[2200]; long status = 0; Buf b = {0};
+    snprintf(url, sizeof url, "https://%s%s", host, path);
+    CURL *c = curl_easy_init();
+    if (!c) return NULL;
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "route-planner-student-project");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, collect);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &b);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 15L);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    CURLcode r = curl_easy_perform(c);
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(c);
+    if (r != CURLE_OK || status != 200) { free(b.p); return NULL; }
+    *len = b.n;
+    return b.p;
+}
+#endif
 static void forward(SOCKET s, const char *host, const char *path) {
     int len; char *body = fetch(host, path, &len);
     if (!body) { fail(s, "Map service is unavailable. Try again."); return; }
@@ -139,8 +181,7 @@ static void page(SOCKET s) {
     free(b);
 }
 
-static DWORD WINAPI handle(LPVOID arg) {
-    SOCKET s = (SOCKET)arg;
+static void handle(SOCKET s) {
     char req[8192]; int n = 0, k;
     while (n < (int)sizeof req - 1 && (k = recv(s, req + n, sizeof req - 1 - n, 0)) > 0) {
         n += k; req[n] = 0;
@@ -158,30 +199,51 @@ static DWORD WINAPI handle(LPVOID arg) {
         else fail(s, "Not found.");
     }
     closesocket(s);
-    return 0;
 }
+#ifdef _WIN32
+static DWORD WINAPI worker(LPVOID arg) { handle((SOCKET)arg); return 0; }
+#else
+static void *worker(void *arg) { handle((SOCKET)(long)arg); return NULL; }
+#endif
 
 int main(void) {
+#ifdef _WIN32
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
+#else
+    signal(SIGPIPE, SIG_IGN);
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+#endif
     KEY = getenv("TOMTOM_KEY");
     if (KEY && (!*KEY || strlen(KEY) > 100)) KEY = NULL;
+    const char *env = getenv("PORT"); /* set by hosts such as Railway */
+    int port = env ? atoi(env) : 5000;
     SOCKET srv = socket(AF_INET, SOCK_STREAM, 0);
+#ifndef _WIN32
+    int yes = 1; setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+#endif
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
-    a.sin_port = htons(5000);
-    a.sin_addr.s_addr = inet_addr("127.0.0.1");
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = inet_addr(env ? "0.0.0.0" : "127.0.0.1");
     if (bind(srv, (struct sockaddr *)&a, sizeof a) || listen(srv, 16)) {
-        puts("Port 5000 is busy. Close the other app and try again.");
+        puts("The port is busy. Close the other app and try again.");
         return 1;
     }
-    puts("Running on http://127.0.0.1:5000  (Ctrl+C to stop)");
+    printf("Running on http://127.0.0.1:%d  (Ctrl+C to stop)\n", port);
     fflush(stdout);
     for (;;) {
         SOCKET c = accept(srv, NULL, NULL);
         if (c == INVALID_SOCKET) continue;
+#ifdef _WIN32
         DWORD ms = 10000;
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (char *)&ms, sizeof ms);
-        HANDLE th = CreateThread(NULL, 0, handle, (LPVOID)c, 0, NULL);
+        HANDLE th = CreateThread(NULL, 0, worker, (LPVOID)c, 0, NULL);
         if (th) CloseHandle(th); else closesocket(c);
+#else
+        struct timeval tv = {10, 0};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        pthread_t th;
+        if (pthread_create(&th, NULL, worker, (void *)(long)c)) close(c); else pthread_detach(th);
+#endif
     }
 }
