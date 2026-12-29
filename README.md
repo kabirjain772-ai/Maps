@@ -1,4 +1,4 @@
-# RouteMate by Kabir Jain
+# Compass Point by Kabir Jain
 
 Backend: `server.c` (Windows, Winsock + WinHTTP). Frontend: `index.html` (HTML and JavaScript).
 

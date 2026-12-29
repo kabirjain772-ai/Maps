@@ -143,6 +143,13 @@ static void nearby(SOCKET s, const char *query) {
         fail(s, "Invalid search."); return;
     }
     param(query, "fuel", fuel, sizeof fuel);
+    char set[12];
+    if (param(query, "set", set, sizeof set)) { /* text search inside one category */
+        sprintf(path, "/search/2/search/%s.json?key=%s&lat=%.6f&lon=%.6f&radius=20000&limit=50&categorySet=%d",
+                q, KEY, atof(lat), atof(lon), atoi(set));
+        forward(s, "api.tomtom.com", path);
+        return;
+    }
     sprintf(path, "/search/2/categorySearch/%s.json?key=%s&lat=%.6f&lon=%.6f&radius=20000&limit=50%s",
             q, KEY, atof(lat), atof(lon), !strcmp(fuel, "CNG") ? "&fuelSet=CNG" : "");
     forward(s, "api.tomtom.com", path);

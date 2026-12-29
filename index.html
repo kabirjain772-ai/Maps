@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RouteMate by Kabir Jain</title>
+<title>Compass Point by Kabir Jain</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
@@ -47,7 +47,7 @@ button:focus-visible{outline:3px solid #f59e0b;outline-offset:3px}
 #found>button{display:block;width:100%;text-align:left}
 </style></head><body>
 <aside>
-<header><h1>🧭 RouteMate</h1><p>by Kabir Jain · version 12</p></header><button id="sound">🔊 Sound on</button>
+<header><h1>🧭 Compass Point</h1><p>by Kabir Jain · version 14</p></header><button id="sound">🔊 Sound on</button>
 <p><label><input type="radio" name="trip" value="single" checked style="width:auto"> Straight to destination</label><br>
 <label><input type="radio" name="trip" value="multi" style="width:auto"> Multiple destinations</label></p>
 <div class="box"><input id="start" placeholder="Starting place" autocomplete="off"><ul></ul></div>
@@ -294,13 +294,10 @@ function offer(main,others,points,mode){
   let left=7;$('#ask').hidden=false;$('#sec').textContent=left;
   const close=()=>{clearInterval(timer);$('#ask').hidden=true};
   const show=()=>{close();if(marker)return;const box=$('#alts');box.textContent='';
-    const list=[...others].sort((a,b)=>a.min-b.min);
-    if(!list.length){el('p','No other route found. Blue is the fastest available.',box);return}
-    el('p',list[0].min<main.min-0.5?'Shortcuts are chosen by TIME. Click one to see it in green.'
-      :'No faster shortcut: blue is already the fastest. You can still view other routes.',box);
-    for(const r of list){const diff=Math.round(main.min-r.min);
-      const name=diff>0?'Shortcut, '+diff+' min faster':diff<0?'Alternative, '+(-diff)+' min slower':'Alternative, same time';
-      const btn=el('button',name+': '+fmt(r.min)+', '+r.km.toFixed(1)+' km',box);
+    const list=others.filter(r=>main.min-r.min>=1).sort((a,b)=>a.min-b.min);
+    if(!list.length){el('p','No faster shortcut found. The blue route is the fastest available.',box);return}
+    el('p','These are faster than the blue route. Click one to see it in green.',box);
+    for(const r of list){const btn=el('button',Math.round(main.min-r.min)+' min faster: '+fmt(r.min)+', '+r.km.toFixed(1)+' km',box);
       btn.onclick=()=>preview(r)}};
   $('#yes').onclick=show;
   $('#no').onclick=close;
@@ -353,7 +350,7 @@ fetch('/api/config').then(r=>r.json()).then(c=>{if(!c.tomtom)return;
 const near=L.layerGroup().addTo(map);
 let results=[], shown=5, findId=0;
 const CATS=[['⛽ Petrol pump','petrol station'],['🟢 CNG pump','petrol station','CNG'],['🔌 EV charging','electric vehicle station'],
-['🍽️ Restaurant','restaurant'],['☕ Cafe','cafe'],['🏨 Hotel / motel','hotel'],['🌴 Resort','resort'],['🍺 Bar','bar'],
+['🍽️ Restaurant','restaurant'],['🥂 Fine dining','fine dining'],['☕ Cafe','cafe'],['🏨 Hotel / motel','hotel'],['🌴 Resort','resort'],['🍺 Bar','bar'],
 ['🏥 Hospital','hospital'],['💊 Pharmacy','pharmacy'],['🏧 ATM','cash dispenser'],['👮 Police','police station'],
 ['🅿️ Parking','parking'],['🛍️ Mall','shopping center'],['🚇 Metro','metro station'],['🔧 Car repair','car repair']];
 for(const [label,q,fuel] of CATS)el('button',label,$('#cats')).onclick=()=>find(label,q,fuel,$('#stars').value);
@@ -375,9 +372,15 @@ async function find(label,q,fuel,stars){
   try{
     let list;
     if(useStars)list=await starred(at,stars,q);
-    else{const d=await (await fetch('/api/nearby?'+new URLSearchParams({q:encodeURIComponent(q),lat:at.lat,lon:at.lon,fuel:fuel||''}))).json();
-      if(d.error)throw new Error(d.error);
-      list=(d.results||[]).map(x=>({name:(x.poi&&x.poi.name)||q,address:x.address.freeformAddress||'',lat:x.position.lat,lon:x.position.lon}))}
+    else{
+      const ask=async(words,extra)=>{const d=await (await fetch('/api/nearby?q='+encodeURIComponent(words)+'&lat='+at.lat+'&lon='+at.lon+extra)).json();
+        if(d.error)throw new Error(d.error);return d.results||[]};
+      let found;
+      if(q==='fine dining')found=await ask(q,'&set=7315');
+      else if(fuel==='CNG'){const both=await Promise.all([ask(q,'&fuel=CNG'),ask('CNG','&set=7311')]);
+        found=[...new Map(both.flat().map(x=>[x.id,x])).values()]}
+      else found=await ask(q,'');
+      list=found.map(x=>({name:(x.poi&&x.poi.name)||label,address:x.address.freeformAddress||'',lat:x.position.lat,lon:x.position.lon}))}
     if(mine!==findId)return;
     results=list.map(p=>({...p,m:map.distance([at.lat,at.lon],[p.lat,p.lon])})).sort((a,b)=>a.m-b.m);
     draw(label+(useStars?' ('+stars+' star, only places whose stars are recorded in OpenStreetMap)':''));
