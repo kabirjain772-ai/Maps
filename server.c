@@ -132,6 +132,22 @@ static void suggest(SOCKET s, const char *query) {
     }
 }
 
+/* places of one kind around a point, up to 20 km away */
+static void nearby(SOCKET s, const char *query) {
+    char q[200], fuel[8] = "", lat[40], lon[40], path[700];
+    if (!KEY) { fail(s, "Nearby search needs the TomTom key."); return; }
+    if (!param(query, "q", q, sizeof q) || !param(query, "lat", lat, sizeof lat) || !param(query, "lon", lon, sizeof lon)) {
+        fail(s, "Set your location first."); return;
+    }
+    if (strspn(q, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789%-_.~*'()!") != strlen(q)) {
+        fail(s, "Invalid search."); return;
+    }
+    param(query, "fuel", fuel, sizeof fuel);
+    sprintf(path, "/search/2/categorySearch/%s.json?key=%s&lat=%.6f&lon=%.6f&radius=20000&limit=50%s",
+            q, KEY, atof(lat), atof(lon), !strcmp(fuel, "CNG") ? "&fuelSet=CNG" : "");
+    forward(s, "api.tomtom.com", path);
+}
+
 static double straight_km(double a, double b, double c, double d) {
     double r = 3.14159265358979 / 180;
     double h = pow(sin((c - a) * r / 2), 2) + cos(a * r) * cos(c * r) * pow(sin((d - b) * r / 2), 2);
@@ -211,6 +227,7 @@ static void handle(SOCKET s) {
         else if (!strcmp(url, "/api/config")) json(s, KEY ? "{\"tomtom\":true}" : "{\"tomtom\":false}");
         else if (!strcmp(url, "/api/suggest")) suggest(s, query);
         else if (!strcmp(url, "/api/route")) route(s, query);
+        else if (!strcmp(url, "/api/nearby")) nearby(s, query);
         else if (!strcmp(url, "/api/traffic")) traffic(s, query);
         else fail(s, "Not found.");
     }

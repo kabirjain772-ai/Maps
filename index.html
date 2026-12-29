@@ -43,9 +43,11 @@ button:focus-visible{outline:3px solid #f59e0b;outline-offset:3px}
 #follow{position:fixed;right:40px;bottom:50px;z-index:1000}
 .redflow{filter:brightness(0) saturate(100%) invert(14%) sepia(96%) saturate(6500%) hue-rotate(354deg)}
 #alts button{display:block;width:100%}
+#cats{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+#found>button{display:block;width:100%;text-align:left}
 </style></head><body>
 <aside>
-<header><h1>🧭 RouteMate</h1><p>by Kabir Jain · version 10</p></header><button id="sound">🔊 Sound on</button>
+<header><h1>🧭 RouteMate</h1><p>by Kabir Jain · version 12</p></header><button id="sound">🔊 Sound on</button>
 <p><label><input type="radio" name="trip" value="single" checked style="width:auto"> Straight to destination</label><br>
 <label><input type="radio" name="trip" value="multi" style="width:auto"> Multiple destinations</label></p>
 <div class="box"><input id="start" placeholder="Starting place" autocomplete="off"><ul></ul></div>
@@ -58,6 +60,12 @@ button:focus-visible{outline:3px solid #f59e0b;outline-offset:3px}
 <button id="yes">Show shortcut</button> <button id="no">Don't show shortcut</button></div>
 <div id="alts"></div>
 <div id="nav" hidden><button id="live">Start navigation</button> <button id="demo">Demo drive</button> <button id="stop">Stop</button><p id="left"></p></div>
+<details style="margin-top:16px" open><summary>Find nearby</summary>
+<div id="cats"></div>
+<div class="box"><input id="other" placeholder="Anything else, e.g. gym or 5 star hotel"></div>
+<button id="findother">Find</button>
+<label>Hotel / resort stars <select id="stars"><option value="">Any</option><option>5</option><option>4</option><option>3</option></select></label>
+<div id="found" aria-live="polite"></div></details>
 <details style="margin-top:16px"><summary>Are two destinations on the same way?</summary>
 <p>Uses the start and destination above, plus:</p>
 <div class="box"><input id="end2" placeholder="Second destination" autocomplete="off"><ul></ul></div>
@@ -100,16 +108,31 @@ function el(tag,text,parent){const e=document.createElement(tag);e.textContent=t
 function reset(){stopNav();$('#nav').hidden=true;routeId++;clearInterval(timer);layer.clearLayers();alt.clearLayers();$('#ask').hidden=true;$('#alts').textContent='';
   $('#info').textContent='Pick a vehicle.';document.querySelectorAll('#modes button').forEach(b=>b.className='')}
 
+let picking=null;
+const saved=()=>{try{return JSON.parse(localStorage.getItem('myPlaces'))||[]}catch(err){return []}};
 function attach(id){
   const input=$('#'+id), list=input.nextElementSibling; let n=0, wait;
   input.oninput=()=>{places[id]=null;reset();const mine=++n;clearTimeout(wait);
     wait=setTimeout(async()=>{
       if(!input.value.trim()){list.textContent='';return}
-      const data=await (await fetch('/api/suggest?q='+encodeURIComponent(input.value.trim()))).json();
+      const text=input.value.trim();
+      const data=await (await fetch('/api/suggest?q='+encodeURIComponent(text))).json();
       if(mine!==n)return; list.textContent='';
-      if(data.error){$('#info').textContent=data.error;return}
-      for(const p of toPlaces(data)){const b=el('button',p.name,el('li','',list));
-        b.onclick=()=>{places[id]=p;input.value=p.name;list.textContent='';reset();map.setView([p.lat,p.lon],13)}}
+      const choose=p=>{places[id]=p;input.value=p.name;list.textContent='';reset();map.setView([p.lat,p.lon],15)};
+      const item=(label,action)=>{el('button',label,el('li','',list)).onclick=action};
+      const typed=text.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+      if(typed)item('Use these coordinates',()=>choose({name:text,lat:+typed[1],lon:+typed[2]}));
+      for(const p of saved().filter(p=>p.name.toLowerCase().includes(text.toLowerCase())))item('⭐ '+p.name,()=>choose(p));
+      if(data.error)$('#info').textContent=data.error;
+      else for(const p of toPlaces(data))item(p.name,()=>choose(p));
+      item('📍 Not listed? Pick it on the map',()=>{
+        list.textContent='';$('#info').textContent='Zoom in and click the exact spot for "'+text+'".';
+        if(picking)map.off('click',picking);
+        picking=e=>{picking=null;
+          const p={name:(prompt('Name this place',text)||text).trim(),lat:e.latlng.lat,lon:e.latlng.lng};
+          try{localStorage.setItem('myPlaces',JSON.stringify([...saved().filter(x=>x.name!==p.name),p]))}catch(err){}
+          choose(p);$('#info').textContent='Saved. Now pick a vehicle.'};
+        map.once('click',picking)});
     },250)};
 }
 ['start','end','end2'].forEach(attach);
@@ -326,4 +349,56 @@ $('#sound').onclick=()=>{soundOn=!soundOn;$('#sound').textContent=soundOn?'🔊 
 fetch('/api/config').then(r=>r.json()).then(c=>{if(!c.tomtom)return;
   const flow=L.tileLayer('/api/traffic?z={z}&x={x}&y={y}',{minZoom:10,className:'redflow',errorTileUrl:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}).addTo(map);
   L.control.layers(null,{'Live traffic (red)':flow},{collapsed:false}).addTo(map)});
+// nearby places: listed nearest first, never navigates on its own
+const near=L.layerGroup().addTo(map);
+let results=[], shown=5, findId=0;
+const CATS=[['⛽ Petrol pump','petrol station'],['🟢 CNG pump','petrol station','CNG'],['🔌 EV charging','electric vehicle station'],
+['🍽️ Restaurant','restaurant'],['☕ Cafe','cafe'],['🏨 Hotel / motel','hotel'],['🌴 Resort','resort'],['🍺 Bar','bar'],
+['🏥 Hospital','hospital'],['💊 Pharmacy','pharmacy'],['🏧 ATM','cash dispenser'],['👮 Police','police station'],
+['🅿️ Parking','parking'],['🛍️ Mall','shopping center'],['🚇 Metro','metro station'],['🔧 Car repair','car repair']];
+for(const [label,q,fuel] of CATS)el('button',label,$('#cats')).onclick=()=>find(label,q,fuel,$('#stars').value);
+$('#findother').onclick=()=>{let text=$('#other').value.trim();if(!text)return;
+  const m=text.match(/([345])\s*-?\s*star/i);if(m)text=text.replace(m[0],'').trim()||'hotel';
+  find(text,text.replace(/\bnearest\b/i,'').trim(),'',m?m[1]:$('#stars').value)};
+async function starred(at,stars,q){
+  const kind=/resort/i.test(q)?'resort':'hotel|motel|resort|guest_house';
+  const query='[out:json][timeout:20];nwr(around:50000,'+at.lat+','+at.lon+')["tourism"~"^('+kind+')$"]["stars"~"^'+stars+'"];out center 60;';
+  const d=await (await fetch('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(query))).json();
+  return d.elements.filter(e=>e.tags.name).map(e=>({name:e.tags.name,address:e.tags['addr:full']||e.tags['addr:street']||'',
+    lat:e.lat??e.center.lat,lon:e.lon??e.center.lon}));
+}
+async function find(label,q,fuel,stars){
+  const box=$('#found'), at=places.start, mine=++findId;near.clearLayers();results=[];shown=5;
+  if(!at){box.textContent='Set your starting place or current location first.';return}
+  box.textContent='Searching…';
+  const useStars=stars&&/hotel|motel|resort/i.test(q);
+  try{
+    let list;
+    if(useStars)list=await starred(at,stars,q);
+    else{const d=await (await fetch('/api/nearby?'+new URLSearchParams({q:encodeURIComponent(q),lat:at.lat,lon:at.lon,fuel:fuel||''}))).json();
+      if(d.error)throw new Error(d.error);
+      list=(d.results||[]).map(x=>({name:(x.poi&&x.poi.name)||q,address:x.address.freeformAddress||'',lat:x.position.lat,lon:x.position.lon}))}
+    if(mine!==findId)return;
+    results=list.map(p=>({...p,m:map.distance([at.lat,at.lon],[p.lat,p.lon])})).sort((a,b)=>a.m-b.m);
+    draw(label+(useStars?' ('+stars+' star, only places whose stars are recorded in OpenStreetMap)':''));
+  }catch(e){if(mine===findId)box.textContent=e.message&&!useStars?e.message:'Search failed. Try again in a minute.'}
+}
+function card(p){
+  const d=document.createElement('div');el('b',p.name,d);el('div',(p.m/1000).toFixed(1)+' km away (straight line). '+p.address,d);
+  const a=el('a','Google rating and reviews ↗',d);a.target='_blank';a.rel='noopener';
+  a.href='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(p.name+', '+(p.address||p.lat+','+p.lon));
+  el('br','',d);
+  el('button','Set as destination',d).onclick=()=>{places.end=p;$('#end').value=p.name;map.closePopup();reset()};
+  return d;
+}
+function draw(title){
+  const box=$('#found');box.textContent='';near.clearLayers();
+  if(!results.length){el('p','Nothing found nearby for this.',box);return}
+  el('p',title+': nearest first',box);
+  results.slice(0,shown).forEach((p,i)=>{
+    const m=L.marker([p.lat,p.lon]).bindPopup(card(p)).addTo(near);
+    el('button',(i+1)+'. '+p.name+' · '+(p.m/1000).toFixed(1)+' km',box).onclick=()=>{map.setView([p.lat,p.lon],16);m.openPopup()}});
+  if(shown<results.length)el('button','Show more',box).onclick=()=>{shown+=5;draw(title)};
+  map.fitBounds(L.latLngBounds(results.slice(0,shown).map(p=>[p.lat,p.lon])),{padding:[40,40],maxZoom:15});
+}
 </script></body></html>
