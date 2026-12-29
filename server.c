@@ -140,12 +140,13 @@ static double straight_km(double a, double b, double c, double d) {
 
 static void route(SOCKET s, const char *query) {
     const char *names[4] = {"slat", "slon", "elat", "elon"};
-    double v[4]; char t[40], mode[16], path[900];
+    double v[4]; char t[40], mode[16], type[8] = "", path[900];
     for (int i = 0; i < 4; i++) {
         if (!param(query, names[i], t, sizeof t)) { fail(s, "Choose both places from the list."); return; }
         v[i] = atof(t);
     }
     if (!param(query, "mode", mode, sizeof mode)) strcpy(mode, "car");
+    param(query, "type", type, sizeof type);
 
     if (!strcmp(mode, "train") || !strcmp(mode, "flight")) {
         int flight = mode[0] == 'f';
@@ -162,12 +163,26 @@ static void route(SOCKET s, const char *query) {
                        : !strcmp(mode, "walk") ? "pedestrian" : "car";
         sprintf(path, "/routing/1/calculateRoute/%.6f,%.6f:%.6f,%.6f/json?key=%s&traffic=true&travelMode=%s&sectionType=traffic&maxAlternatives=2",
                 v[0], v[1], v[2], v[3], KEY, tt);
+        if (!strcmp(type, "short")) strcat(path, "&routeType=shortest");
         forward(s, "api.tomtom.com", path);
     } else {
         sprintf(path, "/routed-%s/route/v1/driving/%.6f,%.6f;%.6f,%.6f?alternatives=true&overview=full&geometries=geojson",
                 !strcmp(mode, "walk") ? "foot" : "car", v[1], v[0], v[3], v[2]);
         forward(s, "routing.openstreetmap.de", path);
     }
+}
+
+/* traffic map tiles, fetched here so the key never reaches the browser */
+static void traffic(SOCKET s, const char *query) {
+    char z[8], x[12], y[12], path[300];
+    if (!KEY || !param(query, "z", z, sizeof z) || !param(query, "x", x, sizeof x) || !param(query, "y", y, sizeof y)) {
+        fail(s, "Traffic is off."); return;
+    }
+    sprintf(path, "/traffic/map/4/tile/flow/relative-delay/%d/%d/%d.png?key=%s", atoi(z), atoi(x), atoi(y), KEY);
+    int len; char *body = fetch("api.tomtom.com", path, &len);
+    if (!body) { fail(s, "Traffic is unavailable."); return; }
+    reply(s, "image/png", body, len);
+    free(body);
 }
 
 static void page(SOCKET s) {
@@ -196,6 +211,7 @@ static void handle(SOCKET s) {
         else if (!strcmp(url, "/api/config")) json(s, KEY ? "{\"tomtom\":true}" : "{\"tomtom\":false}");
         else if (!strcmp(url, "/api/suggest")) suggest(s, query);
         else if (!strcmp(url, "/api/route")) route(s, query);
+        else if (!strcmp(url, "/api/traffic")) traffic(s, query);
         else fail(s, "Not found.");
     }
     closesocket(s);
